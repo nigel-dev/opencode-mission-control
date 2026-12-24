@@ -28,6 +28,7 @@ import { mc_cleanup } from './tools/cleanup';
 import { mc_kill } from './tools/kill';
 import { mc_attach } from './tools/attach';
 import { mc_capture } from './tools/capture';
+import { mc_stream } from './tools/stream';
 import { mc_plan } from './tools/plan';
 import { mc_plan_status } from './tools/plan-status';
 import { mc_plan_cancel } from './tools/plan-cancel';
@@ -324,6 +325,7 @@ async function setupInProject(ctx: Plugin.Context, cwd: string): Promise<() => v
       editor.add(bindMutatingTool(mc_kill));
       editor.add(bindTool(mc_attach));
       editor.add(bindTool(mc_capture));
+      editor.add(bindTool(mc_stream));
       editor.add(bindMutatingTool(mc_plan));
       editor.add(bindTool(mc_plan_status));
       editor.add(bindMutatingTool(mc_plan_cancel));

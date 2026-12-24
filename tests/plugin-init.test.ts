@@ -477,13 +477,13 @@ describe('plugin initialization', () => {
   });
 
   describe('command center context', () => {
-    it('tool editor receives all 18 tools', async () => {
+    it('tool editor receives all 19 tools', async () => {
       mockState.isManaged = false;
 
       const { addedTools, cleanup } = await runSetup();
 
       const toolNames = addedTools.map((tool) => tool.name);
-      expect(toolNames).toHaveLength(18);
+      expect(toolNames).toHaveLength(19);
       expect(toolNames).toContain('mc_launch');
       expect(toolNames).toContain('mc_jobs');
       expect(toolNames).toContain('mc_status');
@@ -495,6 +495,7 @@ describe('plugin initialization', () => {
       expect(toolNames).toContain('mc_kill');
       expect(toolNames).toContain('mc_attach');
       expect(toolNames).toContain('mc_capture');
+      expect(toolNames).toContain('mc_stream');
       expect(toolNames).toContain('mc_plan');
       expect(toolNames).toContain('mc_plan_status');
       expect(toolNames).toContain('mc_plan_cancel');
