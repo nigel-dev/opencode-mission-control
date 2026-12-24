@@ -1,5 +1,39 @@
 import { z } from 'zod';
 
+export const TokenUsageSummarySchema = z.object({
+  inputTokens: z.number().nonnegative(),
+  outputTokens: z.number().nonnegative(),
+  reasoningTokens: z.number().nonnegative(),
+  cacheReadTokens: z.number().nonnegative(),
+  cacheWriteTokens: z.number().nonnegative(),
+  totalTokens: z.number().nonnegative(),
+  costUsd: z.number().nonnegative(),
+  model: z.string().optional(),
+  updatedAt: z.string(),
+});
+
+export const BudgetLimitSchema = z.object({
+  maxTokens: z.number().positive().optional(),
+  maxCostUsd: z.number().positive().optional(),
+});
+
+export const ModelPricingSchema = z.object({
+  inputPer1M: z.number().nonnegative(),
+  outputPer1M: z.number().nonnegative(),
+  cacheReadPer1M: z.number().nonnegative().optional(),
+  cacheWritePer1M: z.number().nonnegative().optional(),
+  reasoningPer1M: z.number().nonnegative().optional(),
+});
+
+export const TokenTrackingConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  jobBudget: BudgetLimitSchema.optional(),
+  planBudget: BudgetLimitSchema.optional(),
+  warningThresholds: z.array(z.number().gt(0).lte(1)).optional(),
+  onBudgetExceeded: z.enum(['stop', 'pause', 'warn']).optional(),
+  modelPricing: z.record(z.string(), ModelPricingSchema).optional(),
+});
+
 export const JobSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -31,6 +65,10 @@ export const JobSchema = z.object({
   uncommittedChanges: z.array(z.string()).optional(),
   /** When the job was last told to continue after a server restart. */
   restartResumedAt: z.string().optional(),
+  /** Optional per-job token/cost budget limit. */
+  budget: BudgetLimitSchema.optional(),
+  /** Tracked token usage and estimated cost for this job. */
+  tokenUsage: TokenUsageSummarySchema.optional(),
 });
 
 export const JOB_STATE_VERSION = 4;
@@ -118,6 +156,7 @@ export const JobSpecSchema = z.object({
   relayPatterns: z.array(z.string()).optional(),
   launchSessionID: z.string().optional(),
   permissionPolicy: PermissionPolicySchema.optional(),
+  budget: BudgetLimitSchema.optional(),
 });
 
 export const FailureKindSchema = z.enum([
@@ -160,6 +199,7 @@ export const PlanSpecSchema = z.object({
   model: z.string().optional(),
   auditLog: z.array(AuditLogEntrySchema).optional(),
   permissionPolicy: PermissionPolicySchema.optional(),
+  budget: BudgetLimitSchema.optional(),
 });
 
 export const WorktreeSetupSchema = z.object({
@@ -185,6 +225,8 @@ export const MCConfigSchema = z.object({
   defaultAgent: z.string().optional(),
   /** Model ("provider/model" or "provider/model#variant") for jobs that do not specify one. */
   defaultModel: z.string().optional(),
+  /** Opt-in token usage tracking, cost estimation, and budget enforcement (OFF by default). */
+  tokenTracking: TokenTrackingConfigSchema.optional(),
 });
 
 // z.object strips unknown keys, so settings removed in 2.0 (defaultPlacement,

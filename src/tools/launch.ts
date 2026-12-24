@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { loadConfig } from '../lib/config';
 import { launchJob } from '../lib/job-launcher';
 import { assertToolPermission, type ToolCallContext } from '../lib/job-runtime';
+import { BudgetLimitSchema } from '../lib/schemas';
+import type { BudgetLimit } from '../lib/token-tracker';
 import { describeCommandWarnings } from '../lib/worktree-setup';
 
 export const mc_launch = {
@@ -18,6 +20,7 @@ export const mc_launch = {
     copyFiles: z.array(z.string()).optional().describe('Files to copy from main worktree (e.g. [".env", ".env.local"])'),
     symlinkDirs: z.array(z.string()).optional().describe('Directories to symlink from main worktree (e.g. ["node_modules"]). .opencode is always included.'),
     commands: z.array(z.string()).optional().describe('Shell commands to run in worktree after creation (e.g. ["bun install"])'),
+    budget: BudgetLimitSchema.optional().describe('Optional token/cost budget limit for this job'),
   }).strict(),
   async execute(
     args: {
@@ -30,6 +33,7 @@ export const mc_launch = {
       copyFiles?: string[];
       symlinkDirs?: string[];
       commands?: string[];
+      budget?: BudgetLimit;
     },
     context?: ToolCallContext,
   ) {
@@ -50,6 +54,7 @@ export const mc_launch = {
       symlinkDirs: args.symlinkDirs,
       commands: args.commands,
       launchSessionID: context?.sessionID,
+      budget: args.budget,
     });
 
     const config = await loadConfig();

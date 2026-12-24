@@ -114,6 +114,7 @@ export const mc_status = {
     // 7. Activity the monitor accumulated from the job's session events
     let activity: string[] = [];
     const accumulator = getSharedMonitor().getEventAccumulator(job.id);
+    const trackedUsage = getSharedMonitor().getTokenUsage?.(job.id) ?? job.tokenUsage;
     if (accumulator) {
       const activityTime = formatTimeAgo(new Date(accumulator.lastActivityAt).toISOString());
       activity = [
@@ -156,6 +157,21 @@ export const mc_status = {
         ? [
             `  Cost: $${usage.cost.toFixed(4)}`,
             `  Tokens: ${usage.inputTokens} in / ${usage.outputTokens} out`,
+          ]
+        : trackedUsage
+          ? [
+              `  Cost (tracked): $${trackedUsage.costUsd.toFixed(4)}`,
+              `  Tokens (tracked): ${trackedUsage.totalTokens.toLocaleString()} (${trackedUsage.inputTokens} in / ${trackedUsage.outputTokens} out)`,
+            ]
+          : []),
+      ...(job.budget
+        ? [
+            `  Budget: ${[
+              job.budget.maxTokens !== undefined ? `${job.budget.maxTokens.toLocaleString()} tokens` : undefined,
+              job.budget.maxCostUsd !== undefined ? `$${job.budget.maxCostUsd.toFixed(2)}` : undefined,
+            ]
+              .filter(Boolean)
+              .join(' / ')}`,
           ]
         : []),
       '',

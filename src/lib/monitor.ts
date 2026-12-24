@@ -1,7 +1,8 @@
 import { EventEmitter } from 'events';
 import type { V2Event } from '@opencode/client';
 import { getJob, getRunningJobs, loadJobState, updateJob, type Job } from './job-state.js';
-import { loadConfig } from './config.js';
+import { loadConfig, type MCConfig } from './config.js';
+import { loadPlan, updatePlanFields } from './plan-state.js';
 import { readReport, type AgentReport } from './reports.js';
 import {
   getJobOutcome,
@@ -12,8 +13,17 @@ import {
   isSessionMissing,
   promptJobSession,
   registerJobSession,
+  stopJobSession,
   type JobOutcome,
 } from './job-runtime.js';
+import {
+  TokenTracker,
+  formatBudgetAlert,
+  isTokenTrackingEnabled,
+  type BudgetAlert,
+  type RawTokenUsage,
+  type TokenUsageSummary,
+} from './token-tracker.js';
 import {
   QuestionRelay,
   type PermissionRequest,
@@ -38,7 +48,16 @@ interface QuestionToolPart {
   state: { status: string; input?: Record<string, unknown> };
 }
 
-type JobEventType = 'complete' | 'failed' | 'blocked' | 'needs_review' | 'awaiting_input' | 'agent_report' | 'question';
+type JobEventType =
+  | 'complete'
+  | 'failed'
+  | 'blocked'
+  | 'needs_review'
+  | 'awaiting_input'
+  | 'agent_report'
+  | 'question'
+  | 'budget_warning'
+  | 'budget_exceeded';
 
 interface EventAccumulator {
   filesEdited: string[];
@@ -155,6 +174,7 @@ export class JobMonitor extends EventEmitter {
    * started, "the turn finished" still refers to the turn before the prompt.
    */
   private awaitingTurnStart: Map<string, number> = new Map();
+  private tokenTracker: TokenTracker = new TokenTracker();
 
   constructor(options: JobMonitorOptions = {}) {
     super();
@@ -228,6 +248,7 @@ export class JobMonitor extends EventEmitter {
     this.shutdownInterrupted.clear();
     this.reconciledOnce.clear();
     this.awaitingTurnStart.clear();
+    this.tokenTracker.clear();
   }
 
   on(event: JobEventType, handler: (job: Job, ...extra: unknown[]) => void): this {
@@ -236,6 +257,10 @@ export class JobMonitor extends EventEmitter {
 
   getEventAccumulator(jobId: string): EventAccumulator | undefined {
     return this.eventAccumulators.get(jobId);
+  }
+
+  getTokenUsage(jobId: string): TokenUsageSummary | undefined {
+    return this.tokenTracker.getJobUsage(jobId);
   }
 
   /** Permission requests of a job that wait for the user's answer. */
@@ -501,6 +526,147 @@ export class JobMonitor extends EventEmitter {
         this.unansweredPermissions.get(job.id)?.delete(requestID);
         break;
       }
+
+      case 'session.usage.updated': {
+        await this.handleTokenUsageEvent(job, event.data.tokens, event.data.cost, true);
+        break;
+      }
+
+      case 'session.step.ended': {
+        await this.handleTokenUsageEvent(job, event.data.tokens, event.data.cost, false);
+        break;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Token tracking & budget enforcement
+  // ---------------------------------------------------------------------------
+
+  private async handleTokenUsageEvent(
+    job: Job,
+    tokens: RawTokenUsage | undefined,
+    reportedCostUsd: number | undefined,
+    cumulative: boolean,
+  ): Promise<void> {
+    if (!tokens) {
+      return;
+    }
+
+    const config = await loadConfig();
+    if (!isTokenTrackingEnabled(config)) {
+      return;
+    }
+
+    const { usage, jobAlert } = this.tokenTracker.recordUsage(job, tokens, {
+      costUsd: reportedCostUsd,
+      cumulative,
+      config,
+    });
+
+    if (jobAlert) {
+      if (jobAlert.level === 'warning') {
+        this.emit('budget_warning', job, jobAlert);
+      } else {
+        this.emit('budget_exceeded', job, jobAlert);
+        await this.enforceJobBudget(job, usage, jobAlert, config);
+      }
+    }
+
+    if (job.planId) {
+      const plan = await loadPlan();
+      if (plan && plan.id === job.planId) {
+        const allJobs = (await loadJobState()).jobs;
+        const planAlert = this.tokenTracker.evaluatePlanBudget(
+          plan.id,
+          job,
+          allJobs,
+          plan.budget,
+          config,
+        );
+        if (planAlert) {
+          if (planAlert.level === 'warning') {
+            this.emit('budget_warning', job, planAlert);
+          } else {
+            this.emit('budget_exceeded', job, planAlert);
+            await this.enforcePlanBudget(plan.id, plan.status, planAlert, config);
+          }
+        }
+      }
+    }
+  }
+
+  private async enforceJobBudget(
+    job: Job,
+    usage: TokenUsageSummary,
+    alert: BudgetAlert,
+    config: MCConfig,
+  ): Promise<void> {
+    const action = config.tokenTracking?.onBudgetExceeded ?? 'stop';
+    if (action === 'warn') {
+      return;
+    }
+
+    const current = await getJob(job.id);
+    if (!current || current.status !== 'running') {
+      return;
+    }
+
+    const reason = formatBudgetAlert(alert);
+    await updateJob(job.id, {
+      status: 'stopped',
+      completedAt: new Date().toISOString(),
+      failureReason: reason,
+      tokenUsage: usage,
+    });
+    this.forgetJob(job);
+
+    if (current.sessionID) {
+      await stopJobSession(current.sessionID).catch((error: unknown) => {
+        console.warn(`[Monitor] Could not stop job ${job.name} after budget exceeded:`, error);
+      });
+    }
+  }
+
+  private async enforcePlanBudget(
+    planId: string,
+    planStatus: string,
+    alert: BudgetAlert,
+    config: MCConfig,
+  ): Promise<void> {
+    const action = config.tokenTracking?.onBudgetExceeded ?? 'stop';
+    if (action === 'warn') {
+      return;
+    }
+
+    const reason = formatBudgetAlert(alert);
+    const terminalStatuses = new Set(['completed', 'failed', 'canceled']);
+    if (!terminalStatuses.has(planStatus)) {
+      await updatePlanFields(planId, {
+        status: action === 'pause' ? 'paused' : 'failed',
+        failureReason: reason,
+      }).catch((error: unknown) => {
+        console.warn(`[Monitor] Could not update plan ${planId} after budget exceeded:`, error);
+      });
+    }
+
+    const runningPlanJobs = (await getRunningJobs()).filter((j) => j.planId === planId);
+    for (const planJob of runningPlanJobs) {
+      const liveUsage = this.tokenTracker.getJobUsage(planJob.id);
+      await updateJob(planJob.id, {
+        status: 'stopped',
+        completedAt: new Date().toISOString(),
+        failureReason: reason,
+        ...(liveUsage ? { tokenUsage: liveUsage } : {}),
+      }).catch((error: unknown) => {
+        console.warn(`[Monitor] Could not mark plan job ${planJob.name} stopped:`, error);
+      });
+      this.forgetJob(planJob);
+      if (planJob.sessionID) {
+        await stopJobSession(planJob.sessionID).catch((error: unknown) => {
+          console.warn(`[Monitor] Could not stop plan job ${planJob.name} after budget exceeded:`, error);
+        });
+      }
     }
   }
 
@@ -628,10 +794,12 @@ export class JobMonitor extends EventEmitter {
         return null;
       }
 
+      const liveUsage = this.tokenTracker.getJobUsage(job.id);
       const updates: Partial<Job> = {
         status,
         completedAt: new Date().toISOString(),
         ...(failureReason ? { failureReason } : {}),
+        ...(liveUsage ? { tokenUsage: liveUsage } : {}),
         ...extra,
       };
       await updateJob(job.id, updates);

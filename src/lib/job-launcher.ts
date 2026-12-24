@@ -8,6 +8,7 @@ import { createWorktree, removeWorktree } from './worktree';
 import { gitCommand } from './git';
 import { resolvePostCreateHook } from './worktree-setup';
 import { assertValidJobName } from './job-name';
+import type { BudgetLimit } from './token-tracker';
 
 export const AUTO_COMMIT_SUFFIX = `
 
@@ -80,6 +81,8 @@ export interface LaunchJobOptions {
    * launch. Plan jobs are relaunched under their original name on retry.
    */
   replaceFinished?: boolean;
+  /** Optional per-job token/cost budget limit. */
+  budget?: BudgetLimit;
 }
 
 function errorMessage(error: unknown): string {
@@ -197,6 +200,7 @@ export async function launchJob(options: LaunchJobOptions): Promise<Job> {
       sessionID,
       agent,
       model: modelString,
+      ...(options.budget ? { budget: options.budget } : {}),
       ...(setupArtifacts ? { setupArtifacts } : {}),
     };
 

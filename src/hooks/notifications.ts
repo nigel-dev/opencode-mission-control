@@ -3,12 +3,21 @@ import type { Job } from '../lib/job-state';
 import { readReport } from '../lib/reports';
 import { formatElapsed } from '../lib/utils';
 import { type PendingQuestion, buildQuestionRelayMessage } from '../lib/question-relay';
+import { formatBudgetAlert, type BudgetAlert } from '../lib/token-tracker';
 import { showToast } from '../lib/toast';
 import { emitAttention, hasRpcEventEmitter } from '../lib/rpc-events';
 import type { AttentionKind } from '../rpc';
 
 type Client = Plugin.Context;
-type NotificationEvent = 'complete' | 'failed' | 'blocked' | 'needs_review' | 'awaiting_input' | 'question';
+type NotificationEvent =
+  | 'complete'
+  | 'failed'
+  | 'blocked'
+  | 'needs_review'
+  | 'awaiting_input'
+  | 'question'
+  | 'budget_warning'
+  | 'budget_exceeded';
 
 // Tracks when we last annotated a title per session. Resets are suppressed
 // for a cooldown period because the notification message itself triggers the
@@ -158,12 +167,16 @@ async function sendMessage(client: Client, sessionID: string, text: string, expe
   }
 }
 
-function getDedupKey(event: NotificationEvent, job: Job, reportTimestamp?: string): string {
+function getDedupKey(event: NotificationEvent, job: Job, reportTimestamp?: string, budgetAlert?: BudgetAlert): string {
   if (event === 'complete' || event === 'failed') {
     return `${event}:${job.id}:${job.completedAt ?? ''}`;
   }
   if (event === 'awaiting_input') {
     return `${event}:${job.id}`;
+  }
+  if ((event === 'budget_warning' || event === 'budget_exceeded') && budgetAlert) {
+    const scopeKey = budgetAlert.scope === 'plan' ? `plan:${budgetAlert.planId ?? ''}` : `job:${job.id}`;
+    return `${event}:${scopeKey}:${budgetAlert.threshold}`;
   }
   return `${event}:${job.id}:${reportTimestamp ?? ''}`;
 }
@@ -176,9 +189,13 @@ export function setupNotifications(options: SetupNotificationsOptions): void {
   const notify = async (event: NotificationEvent, job: Job, extra?: unknown): Promise<void> => {
     const report = event === 'blocked' || event === 'needs_review' ? await readReport(job.id) : null;
     const questionData = event === 'question' ? extra as PendingQuestion | undefined : undefined;
+    const budgetAlert =
+      event === 'budget_warning' || event === 'budget_exceeded'
+        ? extra as BudgetAlert | undefined
+        : undefined;
     const dedupKey = event === 'question' && questionData
       ? `question:${job.id}:${questionData.partId}`
-      : getDedupKey(event, job, report?.timestamp);
+      : getDedupKey(event, job, report?.timestamp, budgetAlert);
     if (sent.has(dedupKey)) {
       return;
     }
@@ -197,6 +214,10 @@ export function setupNotifications(options: SetupNotificationsOptions): void {
 
     if (event === 'question' && questionData) {
       message = buildQuestionRelayMessage(questionData);
+    } else if (event === 'budget_warning' && budgetAlert) {
+      message = `⚠️ Budget warning: ${formatBudgetAlert(budgetAlert)}`;
+    } else if (event === 'budget_exceeded' && budgetAlert) {
+      message = `🛑 Budget exceeded: ${formatBudgetAlert(budgetAlert)}`;
     } else if (event === 'complete') {
       message = `🟢 Job '${job.name}' completed in ${duration}. Branch: ${job.branch}. Next: run mc_diff(name: '${job.name}') to review changes, then mc_pr or mc_merge.`;
     } else if (event === 'failed') {
@@ -233,21 +254,30 @@ export function setupNotifications(options: SetupNotificationsOptions): void {
       awaiting_input: { variant: 'warning', title: `Job "${job.name}" needs input` },
       needs_review: { variant: 'info', title: `Job "${job.name}" needs review` },
       question: { variant: 'warning', title: `Job "${job.name}" has a question` },
+      budget_warning: {
+        variant: 'warning',
+        title: budgetAlert?.scope === 'plan' ? 'Plan budget warning' : `Job "${job.name}" budget warning`,
+      },
+      budget_exceeded: {
+        variant: 'error',
+        title: budgetAlert?.scope === 'plan' ? 'Plan budget exceeded' : `Job "${job.name}" budget exceeded`,
+      },
     };
     const toast = toastMap[event];
-    if (toast && hasRpcEventEmitter()) {
+    const attentionKinds: Partial<Record<NotificationEvent, AttentionKind>> = {
+      complete: 'complete',
+      failed: 'failed',
+      blocked: 'blocked',
+      needs_review: 'needs_review',
+      awaiting_input: 'question',
+      question: 'question',
+    };
+    const attentionKind = attentionKinds[event];
+    if (toast && hasRpcEventEmitter() && attentionKind) {
       // The TUI turns an attention event into its own toast (plus a system
       // notification), so the plain toast below is only the fallback.
-      const attentionKinds: Record<NotificationEvent, AttentionKind> = {
-        complete: 'complete',
-        failed: 'failed',
-        blocked: 'blocked',
-        needs_review: 'needs_review',
-        awaiting_input: 'question',
-        question: 'question',
-      };
       await emitAttention({
-        kind: attentionKinds[event],
+        kind: attentionKind,
         title: toast.title,
         message: questionData?.question ?? (uncommittedNote || undefined) ?? report?.message ?? job.failureReason ?? `Branch: ${job.branch}`,
         jobName: job.name,
@@ -256,9 +286,9 @@ export function setupNotifications(options: SetupNotificationsOptions): void {
     } else if (toast) {
       await showToast({
         title: toast.title,
-        message: `Switch to session "${sessionLabel}" to respond`,
+        message: budgetAlert ? formatBudgetAlert(budgetAlert) : `Switch to session "${sessionLabel}" to respond`,
         variant: toast.variant,
-        duration: event === 'question' ? 10000 : 5000,
+        duration: event === 'question' || event === 'budget_exceeded' ? 10000 : 5000,
       });
     }
 
@@ -281,4 +311,6 @@ export function setupNotifications(options: SetupNotificationsOptions): void {
   monitor.on('needs_review', (job) => enqueue('needs_review', job));
   monitor.on('awaiting_input', (job) => enqueue('awaiting_input', job));
   monitor.on('question', (job, questionData) => enqueue('question', job, questionData));
+  monitor.on('budget_warning', (job, alert) => enqueue('budget_warning', job, alert));
+  monitor.on('budget_exceeded', (job, alert) => enqueue('budget_exceeded', job, alert));
 }
