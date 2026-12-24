@@ -10,6 +10,8 @@ import { loadConfig } from '../lib/config';
 import { getDefaultBranch, gitCommand } from '../lib/git';
 import { getCurrentModel } from '../lib/model-tracker';
 import { assertToolPermission, type ToolCallContext } from '../lib/job-runtime';
+import { BudgetLimitSchema } from '../lib/schemas';
+import type { BudgetLimit } from '../lib/token-tracker';
 import { describeCommandWarnings } from '../lib/worktree-setup';
 
 export const mc_plan = {
@@ -28,9 +30,11 @@ export const mc_plan = {
       commands: z.array(z.string()).optional().describe('Shell commands to run in worktree after creation'),
       agent: z.string().optional().describe('Agent for this job (defaults to the defaultAgent config, then the session default)'),
       model: z.string().optional().describe('Model for this job as "provider/model" or "provider/model#variant" (defaults to the model of the session that created the plan)'),
+      budget: BudgetLimitSchema.optional().describe('Optional token/cost budget limit for this job'),
     }).strict()).describe('Array of jobs to execute'),
     mode: z.enum(['autopilot', 'copilot', 'supervisor']).optional().describe('Execution mode (default: autopilot)'),
     baseBranch: z.string().optional().describe('Base branch for the integration branch (defaults to default branch)'),
+    budget: BudgetLimitSchema.optional().describe('Optional plan-wide token/cost budget limit'),
   }).strict(),
   async execute(args: {
     name: string;
@@ -44,9 +48,11 @@ export const mc_plan = {
       commands?: string[];
       agent?: string;
       model?: string;
+      budget?: BudgetLimit;
     }[];
     mode?: 'autopilot' | 'copilot' | 'supervisor';
     baseBranch?: string;
+    budget?: BudgetLimit;
   }, context?: ToolCallContext) {
     const mode = args.mode ?? 'autopilot';
 
@@ -96,6 +102,7 @@ export const mc_plan = {
       commands: j.commands,
       agent: j.agent,
       model: j.model,
+      ...(j.budget ? { budget: j.budget } : {}),
       status: 'queued' as const,
     }));
 
@@ -147,6 +154,7 @@ export const mc_plan = {
       // Stored on the plan so jobs launched after a restart or an approval
       // still run on the model of the session that created it.
       model: getCurrentModel(context?.sessionID),
+      ...(args.budget ? { budget: args.budget } : {}),
     };
 
     const config = await loadConfig();

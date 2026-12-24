@@ -44,6 +44,8 @@ const MONITOR_EVENTS = [
   'awaiting_input',
   'agent_report',
   'question',
+  'budget_warning',
+  'budget_exceeded',
 ] as const;
 
 interface SessionWithID {

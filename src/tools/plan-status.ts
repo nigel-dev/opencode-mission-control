@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { loadPlan } from '../lib/plan-state';
+import { loadJobState } from '../lib/job-state';
+import { getSharedMonitor } from '../lib/orchestrator-singleton';
 import type { JobSpec, PlanSpec } from '../lib/plan-types';
 
 function getJobStatusIndicator(status: string): string {
@@ -85,6 +87,33 @@ export const mc_plan_status = {
       '',
       `Next: ${getNextActions(plan)}`,
     ];
+
+    if (plan.budget) {
+      const budgetParts = [
+        plan.budget.maxTokens !== undefined ? `${plan.budget.maxTokens.toLocaleString()} tokens` : undefined,
+        plan.budget.maxCostUsd !== undefined ? `$${plan.budget.maxCostUsd.toFixed(2)}` : undefined,
+      ].filter(Boolean);
+      if (budgetParts.length > 0) {
+        lines.push(`Budget: ${budgetParts.join(' / ')}`);
+      }
+    }
+
+    const monitor = getSharedMonitor();
+    const allJobs = (await loadJobState()).jobs.filter((j) => j.planId === plan.id);
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    let hasTracked = false;
+    for (const j of allJobs) {
+      const tracked = monitor.getTokenUsage?.(j.id) ?? j.tokenUsage;
+      if (tracked) {
+        hasTracked = true;
+        totalTokens += tracked.totalTokens;
+        totalCostUsd += tracked.costUsd;
+      }
+    }
+    if (hasTracked) {
+      lines.push(`Usage: ${totalTokens.toLocaleString()} tokens ($${totalCostUsd.toFixed(4)})`);
+    }
 
     if (plan.failureReason) {
       lines.push(`Failure: ${plan.failureReason}`);

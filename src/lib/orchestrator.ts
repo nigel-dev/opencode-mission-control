@@ -972,6 +972,7 @@ export class Orchestrator {
         config: this.config,
         // A retried plan job is launched again under its original name.
         replaceFinished: true,
+        ...(job.budget ? { budget: job.budget } : {}),
       });
 
       await updatePlanJob(planId, job.name, {
@@ -1054,6 +1055,7 @@ export class Orchestrator {
         launchSessionID: this.planLaunchSessionID,
         config: this.config,
         replaceFinished: true,
+        ...(job.budget ? { budget: job.budget } : {}),
       });
 
       await updatePlanJob(plan.id, job.name, {

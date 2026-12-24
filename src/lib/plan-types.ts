@@ -1,4 +1,5 @@
 import type { PermissionPolicyConfig } from './permission-policy';
+import type { BudgetLimit } from './token-tracker';
 
 export type PlanStatus =
   | 'pending'
@@ -87,6 +88,8 @@ export interface PlanSpec {
   approvedPrePr?: boolean;
   /** Why the plan as a whole failed (for example the push or `gh pr create` error). */
   failureReason?: string;
+  /** Optional plan-wide token/cost budget limit. */
+  budget?: BudgetLimit;
 }
 
 export interface JobSpec {
@@ -119,6 +122,7 @@ export interface JobSpec {
   relayPatterns?: string[];
   launchSessionID?: string;
   permissionPolicy?: PermissionPolicyConfig;
+  budget?: BudgetLimit;
 }
 
 export const VALID_PLAN_TRANSITIONS: Record<PlanStatus, PlanStatus[]> = {
